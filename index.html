@@ -1,0 +1,1979 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Super Mario Bros - World 1-1</title>
+    <style>
+        :root {
+            --color-white: rgba(255, 255, 255, 1);
+            --color-black: rgba(0, 0, 0, 1);
+            --color-cream-50: rgba(252, 252, 249, 1);
+            --color-background: var(--color-black);
+            --color-text: var(--color-white);
+            --font-family-base: "FKGroteskNeue", "Geist", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+        }
+
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            margin: 0;
+            padding: 0;
+            background: var(--color-background);
+            font-family: var(--font-family-base);
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            min-height: 100vh;
+            overflow: hidden;
+        }
+
+        #gameContainer {
+            position: relative;
+            width: 800px;
+            height: 600px;
+        }
+
+        canvas {
+            outline: none;
+            display: block;
+            background: #5C94FC;
+            image-rendering: pixelated;
+            image-rendering: crisp-edges;
+        }
+
+        #startScreen {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            background: #5C94FC;
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            z-index: 10;
+            font-family: monospace;
+        }
+
+        #startScreen h1 {
+            font-size: 48px;
+            color: #E40058;
+            text-shadow: 3px 3px 0 #000;
+            margin-bottom: 40px;
+        }
+
+        #startScreen p {
+            font-size: 20px;
+            color: #fff;
+            text-shadow: 2px 2px 0 #000;
+            animation: blink 1s infinite;
+        }
+
+        @keyframes blink {
+            0%, 50% { opacity: 1; }
+            51%, 100% { opacity: 0; }
+        }
+
+        .hidden {
+            display: none !important;
+        }
+    </style>
+</head>
+<body>
+    <div id="gameContainer">
+        <div id="startScreen">
+            <h1>SUPER MARIO BROS</h1>
+            <p>PRESS SPACE OR ENTER TO START</p>
+        </div>
+        <canvas id="gameCanvas" width="800" height="600" tabindex="0"></canvas>
+    </div>
+
+    <script>
+        // Game constants
+        const CANVAS_WIDTH = 800;
+        const CANVAS_HEIGHT = 600;
+        const GROUND_Y = 520;
+        const LEVEL_LENGTH = 5000;
+        
+        // Physics constants
+        const PHYSICS = {
+            walkSpeed: 90,
+            runSpeed: 220,
+            jumpInitial: -420,
+            gravityRiseHeld: 835,
+            gravityRiseReleased: 1630,
+            gravityFall: 1340,
+            maxFallSpeed: 480,
+            accelerationGround: 8,
+            accelerationAir: 4,
+            frictionGround: 0.85,
+            frictionAir: 0.92,
+            coyoteTime: 150,
+            jumpBuffer: 100
+        };
+
+        // Game state
+        let gameState = {
+            current: 'start', // start, playing, paused, dying, levelComplete, gameOver
+            started: false,
+            paused: false,
+            gameOver: false,
+            levelComplete: false,
+            score: 0,
+            coins: 0,
+            lives: 3,
+            time: 400,
+            cameraX: 0,
+            dyingTimer: 0,
+            levelCompleteTimer: 0
+        };
+
+        // Canvas setup
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+        const startScreen = document.getElementById('startScreen');
+
+        // Input state - tracks which keys are currently pressed
+        const keys = {
+            left: false,
+            right: false,
+            down: false,
+            jump: false,
+            sprint: false,
+            fireball: false,
+            pause: false,
+            debug: false
+        };
+        
+        // Jump buffering and coyote time
+        let jumpBufferTimer = 0;
+        let coyoteTimer = 0;
+        let wasOnGround = false;
+        let debugMode = false;
+
+        // Mario object
+        const mario = {
+            x: 100,
+            y: 400,
+            width: 16,
+            height: 16,
+            velocityX: 0,
+            velocityY: 0,
+            targetVelocityX: 0,
+            onGround: true,
+            isJumping: false,
+            jumpHeld: false,
+            facingRight: true,
+            state: 'small', // small, super, fire
+            invincible: false,
+            invincibleTimer: 0,
+            starPower: false,
+            starTimer: 0,
+            transformTimer: 0,
+            running: false,
+            crouching: false,
+            skidding: false,
+            animFrame: 0,
+            animTimer: 0,
+            colorCycle: 0,
+            comboCount: 0,
+            lastStompTime: 0
+        };
+
+        // Level data - EXPANDED WORLD 1-1
+        const levelData = {
+            blocks: [],
+            platforms: [],
+            pipes: [],
+            enemies: [],
+            powerups: [],
+            coins: [],
+            fireballs: [],
+            particles: [],
+            pits: [],
+            hazards: [],
+            checkpoint: {x: 2500, crossed: false},
+            flagpole: {x: 4800, y: 200, height: 320, touched: false},
+            castle: {x: 4900, y: 376}
+        };
+
+        // Initialize complete level
+        function initLevel() {
+            // INTRO SECTION (0-600)
+            levelData.blocks.push(
+                {x: 256, y: 300, width: 16, height: 16, type: 'question', contains: 'mushroom', hit: false},
+                {x: 336, y: 300, width: 16, height: 16, type: 'brick', contains: 'coin', hit: false},
+                {x: 368, y: 300, width: 16, height: 16, type: 'brick', hit: false},
+                {x: 400, y: 300, width: 16, height: 16, type: 'brick', hit: false}
+            );
+            
+            // PIPE AREA (600-1200)
+            levelData.pipes.push(
+                {x: 448, y: GROUND_Y - 64, width: 32, height: 64, entry: false},
+                {x: 608, y: GROUND_Y - 128, width: 32, height: 128, entry: false},
+                {x: 736, y: GROUND_Y - 192, width: 32, height: 192, entry: false},
+                {x: 900, y: GROUND_Y - 192, width: 32, height: 192, entry: true}
+            );
+            
+            // PLATFORM SECTION (1200-2000)
+            levelData.platforms.push(
+                {x: 1300, y: 400, width: 96, height: 16, type: 'static'},
+                {x: 1400, y: 350, width: 64, height: 16, type: 'moving', startX: 1400, range: 100, speed: 50, direction: 1},
+                {x: 1550, y: 300, width: 48, height: 16, type: 'collapsing', stable: true, shakeTimer: 0},
+                {x: 1700, y: 350, width: 32, height: 16, type: 'static'},
+                {x: 1800, y: 300, width: 64, height: 16, type: 'static'}
+            );
+            
+            levelData.pits.push(
+                {start: 1600, end: 1700}
+            );
+            
+            // HAZARD ZONE (2000-3000)
+            levelData.hazards.push(
+                {type: 'fire_bar', x: 2200, y: 400, angle: 0, length: 60, speed: 0.05},
+                {type: 'lava', x: 2400, width: 100}
+            );
+            
+            levelData.platforms.push(
+                {x: 2100, y: 400, width: 64, height: 16, type: 'static'},
+                {x: 2300, y: 350, width: 48, height: 16, type: 'static'},
+                {x: 2600, y: 380, width: 80, height: 16, type: 'static'}
+            );
+            
+            // CASTLE APPROACH (3000-4000)
+            // Stairs going up
+            for (let i = 0; i < 5; i++) {
+                levelData.blocks.push({
+                    x: 3000 + i * 16,
+                    y: GROUND_Y - 16 - (i * 16),
+                    width: 16,
+                    height: 16 + (i * 16),
+                    type: 'stone'
+                });
+            }
+            
+            // Hidden star block
+            levelData.blocks.push(
+                {x: 3500, y: 250, width: 16, height: 16, type: 'hidden', contains: 'star', hit: false, visible: false}
+            );
+            
+            // Question blocks
+            levelData.blocks.push(
+                {x: 3600, y: 300, width: 16, height: 16, type: 'question', contains: 'fire_flower', hit: false},
+                {x: 3700, y: 300, width: 16, height: 16, type: 'question', contains: 'coin', hit: false}
+            );
+            
+            // Pipes with piranha plants
+            levelData.pipes.push(
+                {x: 3300, y: GROUND_Y - 128, width: 32, height: 128, entry: false, piranha: true},
+                {x: 3700, y: GROUND_Y - 128, width: 32, height: 128, entry: false, piranha: true}
+            );
+            
+            // FINAL STRETCH (4000-5000)
+            // Descending stairs
+            for (let i = 0; i < 4; i++) {
+                levelData.blocks.push({
+                    x: 4000 + i * 16,
+                    y: GROUND_Y - 64 + (i * 16),
+                    width: 16,
+                    height: 64 - (i * 16),
+                    type: 'stone'
+                });
+            }
+            
+            // Coins scattered throughout
+            const coinPositions = [
+                {x: 300, y: 350}, {x: 320, y: 350}, {x: 340, y: 350},
+                {x: 500, y: 400}, {x: 520, y: 400},
+                {x: 1350, y: 300}, {x: 1370, y: 300},
+                {x: 2150, y: 300}, {x: 2170, y: 300}, {x: 2190, y: 300}
+            ];
+            
+            coinPositions.forEach(pos => {
+                levelData.coins.push({
+                    x: pos.x,
+                    y: pos.y,
+                    width: 16,
+                    height: 16,
+                    active: true,
+                    frame: 0
+                });
+            });
+        }
+
+        // Initialize enemies
+        function initEnemies() {
+            const enemyData = [
+                // INTRO
+                {x: 350, y: GROUND_Y - 16, type: 'goomba'},
+                {x: 400, y: GROUND_Y - 16, type: 'goomba'},
+                // PIPE AREA
+                {x: 800, y: GROUND_Y - 16, type: 'koopa_green'},
+                // PLATFORM SECTION
+                {x: 1350, y: 300, type: 'paragoomba_green'},
+                {x: 1500, y: 400, type: 'paragoomba_red'},
+                // HAZARD ZONE
+                {x: 2100, y: GROUND_Y - 16, type: 'koopa_red'},
+                {x: 2300, y: GROUND_Y - 16, type: 'koopa_green'},
+                {x: 2600, y: GROUND_Y - 16, type: 'goomba'},
+                // CASTLE APPROACH
+                {x: 3400, y: GROUND_Y - 16, type: 'koopa_red'},
+                // FINAL STRETCH
+                {x: 4200, y: GROUND_Y - 16, type: 'goomba'},
+                {x: 4400, y: GROUND_Y - 16, type: 'koopa_green'}
+            ];
+            
+            levelData.enemies = enemyData.map(spawn => ({
+                x: spawn.x,
+                y: spawn.y,
+                width: 16,
+                height: 16,
+                type: spawn.type,
+                vx: spawn.type.includes('koopa') ? -35 : -30,
+                vy: 0,
+                alive: true,
+                active: true,
+                squashed: false,
+                squashTimer: 0,
+                isShell: false,
+                shellSpeed: 0,
+                wingFrame: 0,
+                bouncePhase: 0,
+                wavePhase: 0
+            }));
+            
+            // Add piranha plants
+            levelData.pipes.forEach(pipe => {
+                if (pipe.piranha) {
+                    levelData.enemies.push({
+                        x: pipe.x + 8,
+                        y: pipe.y,
+                        width: 16,
+                        height: 24,
+                        type: 'piranha',
+                        pipeY: pipe.y,
+                        emergeTimer: 0,
+                        state: 'hiding',
+                        alive: true,
+                        active: true
+                    });
+                }
+            });
+        }
+
+        // Event listeners
+        document.addEventListener('keydown', (e) => {
+            console.log('KEYDOWN EVENT:', e.code, e.key, 'Game State:', gameState.current);
+            
+            // Start game
+            if ((e.code === 'Enter' || e.code === 'Space') && gameState.current === 'start') {
+                e.preventDefault();
+                startGame();
+                return;
+            }
+            
+            // Pause/Unpause
+            if ((e.key === 'p' || e.key === 'P') && gameState.current === 'playing') {
+                e.preventDefault();
+                gameState.current = 'paused';
+                gameState.paused = true;
+                console.log('🔊 Pause sound');
+                return;
+            }
+            if ((e.key === 'p' || e.key === 'P') && gameState.current === 'paused') {
+                e.preventDefault();
+                gameState.current = 'playing';
+                gameState.paused = false;
+                console.log('🔊 Unpause sound');
+                return;
+            }
+            
+            // Restart
+            if (e.key === 'r' || e.key === 'R') {
+                e.preventDefault();
+                restartGame();
+                return;
+            }
+            
+            if (gameState.current !== 'playing') return;
+            
+            // Movement - WASD and Arrow keys
+            if (e.code === 'KeyA' || e.code === 'ArrowLeft') {
+                keys.left = true;
+            }
+            if (e.code === 'KeyD' || e.code === 'ArrowRight') {
+                keys.right = true;
+            }
+            if (e.code === 'KeyS' || e.code === 'ArrowDown') {
+                keys.down = true;
+            }
+            
+            // Jump - Space, W, or Up Arrow
+            if (e.code === 'Space' || e.code === 'KeyW' || e.code === 'ArrowUp') {
+                e.preventDefault();
+                if (!keys.jump) {
+                    keys.jump = true;
+                    jumpBufferTimer = PHYSICS.jumpBuffer;
+                }
+            }
+            
+            // Debug mode toggle
+            if (e.code === 'KeyD' && !keys.debug) {
+                keys.debug = true;
+                debugMode = !debugMode;
+            }
+            
+            // Sprint - Shift
+            if (e.code === 'ShiftLeft' || e.code === 'ShiftRight') {
+                keys.sprint = true;
+            }
+            
+            // Fireball - F
+            if (e.code === 'KeyF') {
+                keys.fireball = true;
+                if (mario.state === 'fire') {
+                    shootFireball();
+                }
+            }
+        });
+
+        // Clear all keys when window loses focus
+        window.addEventListener('blur', () => {
+            keys.left = false;
+            keys.right = false;
+            keys.down = false;
+            keys.jump = false;
+            keys.sprint = false;
+            keys.fireball = false;
+        });
+        
+        document.addEventListener('keyup', (e) => {
+            // Movement
+            if (e.code === 'KeyA' || e.code === 'ArrowLeft') {
+                keys.left = false;
+            }
+            if (e.code === 'KeyD' || e.code === 'ArrowRight') {
+                keys.right = false;
+            }
+            if (e.code === 'KeyS' || e.code === 'ArrowDown') {
+                keys.down = false;
+            }
+            
+            // Jump
+            if (e.code === 'Space' || e.code === 'KeyW' || e.code === 'ArrowUp') {
+                keys.jump = false;
+                mario.jumpHeld = false;
+            }
+            
+            // Debug
+            if (e.code === 'KeyD') {
+                keys.debug = false;
+            }
+            
+            // Sprint
+            if (e.code === 'ShiftLeft' || e.code === 'ShiftRight') {
+                keys.sprint = false;
+            }
+            
+            // Fireball
+            if (e.code === 'KeyF') {
+                keys.fireball = false;
+            }
+        });
+
+        // Shoot fireball
+        function shootFireball() {
+            if (mario.state !== 'fire') return;
+            
+            const activeFireballs = levelData.fireballs.filter(f => f.active).length;
+            if (activeFireballs >= 2) return;
+            
+            levelData.fireballs.push({
+                x: mario.facingRight ? mario.x + mario.width : mario.x - 8,
+                y: mario.y + 8,
+                width: 8,
+                height: 8,
+                vx: mario.facingRight ? 150 / 60 : -150 / 60,
+                vy: -2,
+                active: true,
+                bounces: 0
+            });
+            
+            console.log('🔊 FIREBALL');
+        }
+        
+        // Restart game
+        function restartGame() {
+            console.log('🔊 Restart sound');
+            gameState.current = 'start';
+            gameState.started = false;
+            gameState.paused = false;
+            gameState.gameOver = false;
+            gameState.levelComplete = false;
+            gameState.score = 0;
+            gameState.coins = 0;
+            gameState.lives = 3;
+            gameState.time = 400;
+            gameState.cameraX = 0;
+            resetMario();
+            startScreen.classList.remove('hidden');
+        }
+
+        let lastTime = 0;
+        function gameLoop(timestamp) {
+            if (!gameState.started) return;
+            
+            const deltaTime = (timestamp - lastTime) / 1000;
+            lastTime = timestamp;
+            
+            // Handle different game states
+            if (gameState.current === 'paused') {
+                render();
+                drawPauseOverlay();
+                requestAnimationFrame(gameLoop);
+                return;
+            }
+            
+            if (gameState.current === 'gameOver') {
+                render();
+                drawGameOverOverlay();
+                requestAnimationFrame(gameLoop);
+                return;
+            }
+            
+            if (gameState.current === 'dying') {
+                gameState.dyingTimer++;
+                updateDyingMario();
+                render();
+                if (gameState.dyingTimer > 120) {
+                    if (gameState.lives <= 0) {
+                        gameState.current = 'gameOver';
+                    } else {
+                        resetMario();
+                        gameState.current = 'playing';
+                        gameState.dyingTimer = 0;
+                    }
+                }
+                requestAnimationFrame(gameLoop);
+                return;
+            }
+            
+            if (gameState.current === 'levelComplete') {
+                gameState.levelCompleteTimer++;
+                render();
+                drawLevelCompleteOverlay();
+                if (gameState.levelCompleteTimer > 180) {
+                    // Would load next level here
+                }
+                requestAnimationFrame(gameLoop);
+                return;
+            }
+
+            // Normal gameplay
+            if (gameState.current === 'playing' && deltaTime > 0 && deltaTime < 0.1) {
+                update(deltaTime);
+            }
+            
+            render();
+            requestAnimationFrame(gameLoop);
+        }
+
+        // Start game
+        function startGame() {
+            console.log('🔊 START');
+            gameState.started = true;
+            gameState.current = 'playing';
+            startScreen.classList.add('hidden');
+            initLevel();
+            initEnemies();
+            canvas.focus();
+            lastTime = performance.now();
+            requestAnimationFrame(gameLoop);
+        }
+        
+        // Advanced collision detection
+        function checkCollisions() {
+            wasOnGround = mario.onGround;
+            mario.onGround = false;
+            
+            // Check ground
+            if (mario.y + mario.height >= GROUND_Y) {
+                // Check for pits
+                let inPit = false;
+                for (let pit of levelData.pits) {
+                    if (mario.x + mario.width > pit.start && mario.x < pit.end) {
+                        inPit = true;
+                        break;
+                    }
+                }
+                
+                if (!inPit) {
+                    mario.y = GROUND_Y - mario.height;
+                    mario.velocityY = 0;
+                    mario.onGround = true;
+                }
+            }
+            
+            // Check platforms
+            for (let platform of levelData.platforms) {
+                if (mario.velocityY >= 0 &&
+                    mario.x + mario.width > platform.x &&
+                    mario.x < platform.x + platform.width &&
+                    mario.y + mario.height >= platform.y &&
+                    mario.y + mario.height <= platform.y + platform.height + 10) {
+                    
+                    mario.y = platform.y - mario.height;
+                    mario.velocityY = 0;
+                    mario.onGround = true;
+                    
+                    // Collapsing platform
+                    if (platform.type === 'collapsing' && platform.stable) {
+                        platform.stable = false;
+                        platform.shakeTimer = 30;
+                    }
+                }
+            }
+            
+            // Check blocks from below
+            for (let block of levelData.blocks) {
+                if (block.broken) continue;
+                
+                // Mario hitting from below
+                if (mario.velocityY < 0 &&
+                    mario.x + mario.width > block.x &&
+                    mario.x < block.x + block.width &&
+                    mario.y <= block.y + block.height &&
+                    mario.y + mario.height > block.y) {
+                    
+                    mario.velocityY = 0;
+                    mario.y = block.y + block.height;
+                    hitBlock(block);
+                }
+                
+                // Mario standing on block
+                if (mario.velocityY >= 0 &&
+                    mario.x + mario.width > block.x &&
+                    mario.x < block.x + block.width &&
+                    mario.y + mario.height >= block.y &&
+                    mario.y < block.y) {
+                    
+                    mario.y = block.y - mario.height;
+                    mario.velocityY = 0;
+                    mario.onGround = true;
+                }
+            }
+            
+            // Coyote time
+            if (wasOnGround && !mario.onGround) {
+                coyoteTimer = PHYSICS.coyoteTime;
+            }
+        }
+        
+        // Advanced jump with variable height
+        function jump() {
+            if (mario.onGround || coyoteTimer > 0) {
+                mario.velocityY = PHYSICS.jumpInitial;
+                mario.onGround = false;
+                mario.isJumping = true;
+                mario.jumpHeld = true;
+                coyoteTimer = 0;
+                jumpBufferTimer = 0;
+                console.log('🔊 JUMP');
+            }
+        }
+        
+        // Hit block from below
+        function hitBlock(block) {
+            if (block.type === 'hidden' && !block.visible) {
+                block.visible = true;
+                block.type = 'question';
+            }
+            
+            if (block.hit) return;
+            
+            block.bumpTimer = 10;
+            
+            if (block.contains === 'coin') {
+                gameState.coins++;
+                gameState.score += 200;
+                spawnCoin(block.x, block.y - 30);
+                console.log('🔊 COIN');
+                block.hit = true;
+            } else if (block.contains === 'mushroom') {
+                spawnPowerup(block.x, block.y - 16, mario.state === 'small' ? 'mushroom' : 'fire_flower');
+                block.hit = true;
+            } else if (block.contains === 'fire_flower') {
+                spawnPowerup(block.x, block.y - 16, 'fire_flower');
+                block.hit = true;
+            } else if (block.contains === 'star') {
+                spawnPowerup(block.x, block.y - 16, 'star');
+                block.hit = true;
+            } else if (block.type === 'brick') {
+                if (mario.state !== 'small') {
+                    block.broken = true;
+                    createBrickParticles(block.x, block.y);
+                    gameState.score += 50;
+                    console.log('🔊 BREAK');
+                } else {
+                    console.log('🔊 BUMP');
+                }
+            }
+        }
+        
+        // Spawn powerup
+        function spawnPowerup(x, y, type) {
+            levelData.powerups.push({
+                x: x,
+                y: y,
+                width: 16,
+                height: 16,
+                type: type,
+                vx: type === 'fire_flower' ? 0 : (type === 'star' ? 80 : 60),
+                vy: type === 'star' ? -200 : 0,
+                active: true,
+                emerging: true,
+                emergeTimer: 16
+            });
+        }
+        
+        // Spawn coin animation
+        function spawnCoin(x, y) {
+            levelData.coins.push({
+                x: x,
+                y: y,
+                width: 16,
+                height: 16,
+                active: true,
+                vy: -5,
+                life: 30
+            });
+        }
+        
+        // Create brick particles
+        function createBrickParticles(x, y) {
+            for (let i = 0; i < 4; i++) {
+                levelData.particles.push({
+                    x: x + (i % 2) * 8,
+                    y: y + Math.floor(i / 2) * 8,
+                    vx: (i % 2 === 0 ? -2 : 2),
+                    vy: -4 - Math.random() * 2,
+                    life: 60
+                });
+            }
+        }
+        
+
+        
+        // Update dying Mario
+        function updateDyingMario() {
+            // Spin and fall animation
+            mario.y += mario.velocityY;
+            mario.velocityY += 0.3;
+        }
+        
+        // Draw pause overlay
+        function drawPauseOverlay() {
+            ctx.fillStyle = 'rgba(0, 0, 0, 0.7)';
+            ctx.fillRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
+            ctx.fillStyle = '#fff';
+            ctx.font = '48px monospace';
+            ctx.fillText('PAUSED', CANVAS_WIDTH / 2 - 100, CANVAS_HEIGHT / 2);
+            ctx.font = '20px monospace';
+            ctx.fillText('Press P to continue', CANVAS_WIDTH / 2 - 120, CANVAS_HEIGHT / 2 + 40);
+        }
+        
+        // Draw game over overlay
+        function drawGameOverOverlay() {
+            ctx.fillStyle = 'rgba(0, 0, 0, 0.8)';
+            ctx.fillRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
+            ctx.fillStyle = '#E40058';
+            ctx.font = '64px monospace';
+            ctx.fillText('GAME OVER', CANVAS_WIDTH / 2 - 180, CANVAS_HEIGHT / 2);
+            ctx.fillStyle = '#fff';
+            ctx.font = '20px monospace';
+            ctx.fillText('Press R to restart', CANVAS_WIDTH / 2 - 120, CANVAS_HEIGHT / 2 + 50);
+        }
+        
+        // Draw level complete overlay
+        function drawLevelCompleteOverlay() {
+            ctx.fillStyle = 'rgba(0, 0, 0, 0.7)';
+            ctx.fillRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
+            ctx.fillStyle = '#F8B800';
+            ctx.font = '48px monospace';
+            ctx.fillText('LEVEL COMPLETE!', CANVAS_WIDTH / 2 - 200, CANVAS_HEIGHT / 2);
+            ctx.fillStyle = '#fff';
+            ctx.font = '24px monospace';
+            ctx.fillText('Score: ' + gameState.score, CANVAS_WIDTH / 2 - 80, CANVAS_HEIGHT / 2 + 50);
+        }
+
+        // Main update function
+        function update(deltaTime) {
+            const dt = Math.min(deltaTime, 0.033); // Cap at ~30fps to prevent huge jumps
+            
+            // Star power
+            if (mario.starPower) {
+                mario.starTimer--;
+                mario.colorCycle = (mario.colorCycle + 1) % 12;
+                if (mario.starTimer <= 0) {
+                    mario.starPower = false;
+                }
+            }
+            
+            // Transformation
+            if (mario.transformTimer > 0) {
+                mario.transformTimer--;
+                return; // Pause movement during transformation
+            }
+            
+            // Horizontal movement with acceleration
+            let targetSpeed = 0;
+            if (keys.left) {
+                targetSpeed = keys.sprint ? -PHYSICS.runSpeed : -PHYSICS.walkSpeed;
+                if (mario.facingRight && mario.onGround && Math.abs(mario.velocityX) > 50) {
+                    mario.skidding = true;
+                }
+                mario.facingRight = false;
+            } else if (keys.right) {
+                targetSpeed = keys.sprint ? PHYSICS.runSpeed : PHYSICS.walkSpeed;
+                if (!mario.facingRight && mario.onGround && Math.abs(mario.velocityX) > 50) {
+                    mario.skidding = true;
+                }
+                mario.facingRight = true;
+            } else {
+                mario.skidding = false;
+            }
+            
+            // Star speed boost
+            if (mario.starPower) {
+                targetSpeed *= 1.5;
+            }
+            
+            // Apply acceleration
+            const accel = mario.onGround ? PHYSICS.accelerationGround : PHYSICS.accelerationAir;
+            const friction = mario.onGround ? PHYSICS.frictionGround : PHYSICS.frictionAir;
+            
+            if (targetSpeed !== 0) {
+                if (Math.abs(targetSpeed - mario.velocityX) > accel) {
+                    mario.velocityX += (targetSpeed > mario.velocityX ? accel : -accel);
+                } else {
+                    mario.velocityX = targetSpeed;
+                }
+            } else {
+                mario.velocityX *= friction;
+                if (Math.abs(mario.velocityX) < 1) mario.velocityX = 0;
+            }
+            
+            // Crouching
+            mario.crouching = keys.down && mario.onGround && mario.state !== 'small';
+            
+            // Jump buffering
+            if (jumpBufferTimer > 0) {
+                jumpBufferTimer--;
+                if (mario.onGround || coyoteTimer > 0) {
+                    jump();
+                }
+            }
+            
+            // Jump
+            if (keys.jump && !mario.isJumping && (mario.onGround || coyoteTimer > 0)) {
+                jump();
+            }
+            
+            // Variable jump height
+            if (!mario.onGround) {
+                let gravity;
+                if (mario.velocityY < 0) {
+                    gravity = keys.jump ? PHYSICS.gravityRiseHeld : PHYSICS.gravityRiseReleased;
+                } else {
+                    gravity = PHYSICS.gravityFall;
+                }
+                
+                mario.velocityY += gravity * dt;
+                
+                // Cap fall speed
+                if (mario.velocityY > PHYSICS.maxFallSpeed) {
+                    mario.velocityY = PHYSICS.maxFallSpeed;
+                }
+            }
+            
+            // Coyote time countdown
+            if (coyoteTimer > 0) {
+                coyoteTimer -= dt * 1000;
+            }
+            
+            // Apply velocities
+            mario.x += mario.velocityX * dt;
+            mario.y += mario.velocityY * dt;
+            
+            // Collisions
+            checkCollisions();
+            
+            // Keep Mario in bounds
+            if (mario.x < gameState.cameraX) mario.x = gameState.cameraX;
+            if (mario.x > LEVEL_LENGTH - mario.width) mario.x = LEVEL_LENGTH - mario.width;
+            
+            // Death by falling
+            if (mario.y > CANVAS_HEIGHT) {
+                handleMarioDeath();
+            }
+            
+            // Check hazards
+            for (let hazard of levelData.hazards) {
+                if (hazard.type === 'lava') {
+                    if (mario.x + mario.width > hazard.x && mario.x < hazard.x + hazard.width && mario.y + mario.height >= GROUND_Y) {
+                        handleMarioDeath();
+                    }
+                }
+            }
+            
+            // Update camera
+            updateCamera();
+            
+            // Update animations
+            updateAnimations();
+            
+            // Update game objects
+            updateEnemies();
+            updatePowerups();
+            updateFireballs();
+            updatePlatforms();
+            updateParticles();
+            updateCoins();
+            
+            // Checkpoint
+            if (mario.x > levelData.checkpoint.x && !levelData.checkpoint.crossed) {
+                levelData.checkpoint.crossed = true;
+                console.log('🔊 CHECKPOINT');
+            }
+            
+            // Flagpole
+            if (!levelData.flagpole.touched && mario.x >= levelData.flagpole.x - 8 && mario.x <= levelData.flagpole.x + 8) {
+                touchFlagpole();
+            }
+            
+            // Combo timeout
+            if (Date.now() - mario.lastStompTime > 1000) {
+                mario.comboCount = 0;
+            }
+        }
+        
+        // Update animations
+        function updateAnimations() {
+            if (mario.velocityX !== 0 && mario.onGround) {
+                mario.animTimer++;
+                const frameSpeed = Math.abs(mario.velocityX) > PHYSICS.walkSpeed ? 3 : 5;
+                if (mario.animTimer > frameSpeed) {
+                    mario.animFrame = (mario.animFrame + 1) % 3;
+                    mario.animTimer = 0;
+                }
+            } else if (!mario.onGround) {
+                mario.animFrame = 0;
+            } else {
+                mario.animFrame = 0;
+            }
+        }
+        
+        // Update platforms
+        function updatePlatforms() {
+            for (let platform of levelData.platforms) {
+                if (platform.type === 'moving') {
+                    platform.x += platform.speed * platform.direction / 60;
+                    if (platform.x > platform.startX + platform.range) {
+                        platform.x = platform.startX + platform.range;
+                        platform.direction = -1;
+                    } else if (platform.x < platform.startX) {
+                        platform.x = platform.startX;
+                        platform.direction = 1;
+                    }
+                } else if (platform.type === 'collapsing' && !platform.stable) {
+                    if (platform.shakeTimer > 0) {
+                        platform.shakeTimer--;
+                    } else {
+                        platform.y += 5;
+                        if (platform.y > CANVAS_HEIGHT) {
+                            platform.active = false;
+                        }
+                    }
+                }
+            }
+        }
+        
+        // Update particles
+        function updateParticles() {
+            for (let p of levelData.particles) {
+                if (p.life > 0) {
+                    p.x += p.vx;
+                    p.y += p.vy;
+                    p.vy += 0.3;
+                    p.life--;
+                }
+            }
+        }
+        
+        // Update coins
+        function updateCoins() {
+            for (let coin of levelData.coins) {
+                if (!coin.active) continue;
+                
+                // Animated coins from blocks
+                if (coin.life !== undefined) {
+                    coin.y += coin.vy;
+                    coin.vy += 0.3;
+                    coin.life--;
+                    if (coin.life <= 0) {
+                        coin.active = false;
+                    }
+                    continue;
+                }
+                
+                // Collision with Mario
+                if (checkCollisionRect(mario, coin)) {
+                    coin.active = false;
+                    gameState.coins++;
+                    gameState.score += 200;
+                    console.log('🔊 COIN');
+                    
+                    if (gameState.coins >= 100) {
+                        gameState.coins -= 100;
+                        gameState.lives++;
+                        console.log('🔊 1-UP');
+                    }
+                }
+                
+                // Animation frame
+                coin.frame = Math.floor(Date.now() / 100) % 4;
+            }
+        }
+        
+        // Touch flagpole
+        function touchFlagpole() {
+            levelData.flagpole.touched = true;
+            gameState.current = 'levelComplete';
+            
+            const touchHeight = mario.y - levelData.flagpole.y;
+            const heightPercent = (touchHeight / levelData.flagpole.height) * 100;
+            
+            let bonus = 400;
+            if (heightPercent < 10) bonus = 5000;
+            else if (heightPercent < 30) bonus = 2000;
+            else if (heightPercent < 60) bonus = 800;
+            
+            gameState.score += bonus;
+            gameState.score += gameState.time * 50; // Time bonus
+            
+            console.log('🔊 LEVEL COMPLETE');
+        }
+        
+        // Collision detection helper
+        function checkCollisionRect(a, b) {
+            return a.x < b.x + b.width &&
+                   a.x + a.width > b.x &&
+                   a.y < b.y + b.height &&
+                   a.y + a.height > b.y;
+        }
+        
+        // Update enemies
+        function updateEnemies() {
+            for (let enemy of levelData.enemies) {
+                if (!enemy.alive || !enemy.active) continue;
+                
+                if (enemy.squashed) {
+                    enemy.squashTimer++;
+                    if (enemy.squashTimer > 30) {
+                        enemy.active = false;
+                    }
+                    continue;
+                }
+                
+                // Piranha plant behavior
+                if (enemy.type === 'piranha') {
+                    enemy.emergeTimer++;
+                    const dist = Math.abs(mario.x - enemy.x);
+                    
+                    if (enemy.state === 'hiding') {
+                        if (enemy.emergeTimer > 180 && dist > 32) {
+                            enemy.state = 'emerging';
+                            enemy.emergeTimer = 0;
+                        }
+                    } else if (enemy.state === 'emerging') {
+                        enemy.y -= 1;
+                        if (enemy.y <= enemy.pipeY - 24) {
+                            enemy.state = 'emerged';
+                            enemy.emergeTimer = 0;
+                        }
+                    } else if (enemy.state === 'emerged') {
+                        if (enemy.emergeTimer > 120) {
+                            enemy.state = 'retreating';
+                        }
+                    } else if (enemy.state === 'retreating') {
+                        enemy.y += 1;
+                        if (enemy.y >= enemy.pipeY) {
+                            enemy.state = 'hiding';
+                            enemy.emergeTimer = 0;
+                        }
+                    }
+                    
+                    // Collision with Mario
+                    if (enemy.state !== 'hiding' && checkCollisionRect(mario, enemy)) {
+                        if (!mario.starPower) {
+                            handleMarioHit();
+                        }
+                    }
+                    continue;
+                }
+                
+                // Flying/bouncing enemies
+                if (enemy.type === 'paragoomba_green') {
+                    enemy.wavePhase += 0.05;
+                    enemy.x += enemy.vx / 60;
+                    enemy.y = 300 + Math.sin(enemy.wavePhase) * 30;
+                } else if (enemy.type === 'paragoomba_red') {
+                    enemy.bouncePhase += 0.1;
+                    enemy.y = 400 + Math.abs(Math.sin(enemy.bouncePhase)) * -100;
+                } else {
+                    // Regular ground enemies
+                    if (enemy.isShell && enemy.shellSpeed !== 0) {
+                        enemy.x += enemy.shellSpeed / 60;
+                        
+                        // Shell hits wall
+                        for (let pipe of levelData.pipes) {
+                            if (checkCollisionRect(enemy, pipe)) {
+                                enemy.shellSpeed = -enemy.shellSpeed;
+                            }
+                        }
+                        
+                        // Shell kills other enemies
+                        for (let other of levelData.enemies) {
+                            if (other !== enemy && other.alive && !other.isShell && checkCollisionRect(enemy, other)) {
+                                other.alive = false;
+                                other.squashed = true;
+                                gameState.score += 100;
+                                console.log('🔊 STOMP');
+                            }
+                        }
+                    } else {
+                        enemy.x += enemy.vx / 60;
+                        enemy.vy += 1340 / 60 / 60;
+                        enemy.y += enemy.vy;
+                        
+                        // Ground collision
+                        if (enemy.y >= GROUND_Y - 16) {
+                            enemy.y = GROUND_Y - 16;
+                            enemy.vy = 0;
+                        }
+                        
+                        // Turn at edges for red koopas
+                        if (enemy.type === 'koopa_red') {
+                            let onEdge = true;
+                            for (let i = 0; i < levelData.platforms.length; i++) {
+                                const p = levelData.platforms[i];
+                                if (enemy.y + 20 >= p.y && enemy.y + 20 <= p.y + 20) {
+                                    if ((enemy.vx < 0 && enemy.x > p.x && enemy.x < p.x + p.width) ||
+                                        (enemy.vx > 0 && enemy.x + 16 > p.x && enemy.x + 16 < p.x + p.width)) {
+                                        onEdge = false;
+                                    }
+                                }
+                            }
+                            if (enemy.y >= GROUND_Y - 20 && onEdge) {
+                                let inPit = false;
+                                for (let pit of levelData.pits) {
+                                    if (enemy.x > pit.start - 20 && enemy.x < pit.end + 20) {
+                                        inPit = true;
+                                    }
+                                }
+                                if (inPit) {
+                                    enemy.vx = -enemy.vx;
+                                }
+                            }
+                        }
+                    }
+                }
+                
+                // Collision with Mario
+                if (checkCollisionRect(mario, enemy)) {
+                    if (mario.starPower) {
+                        enemy.alive = false;
+                        enemy.squashed = true;
+                        gameState.score += 100;
+                        console.log('🔊 STOMP');
+                    } else if (mario.velocityY > 0 && mario.y < enemy.y) {
+                        // Stomp
+                        if (enemy.type.includes('koopa')) {
+                            if (!enemy.isShell) {
+                                enemy.isShell = true;
+                                enemy.height = 16;
+                                enemy.shellSpeed = 0;
+                            } else {
+                                enemy.shellSpeed = mario.x < enemy.x ? 200 : -200;
+                                console.log('🔊 KICK');
+                            }
+                        } else {
+                            enemy.squashed = true;
+                            enemy.alive = false;
+                        }
+                        
+                        mario.velocityY = keys.jump ? -300 : -200;
+                        mario.comboCount++;
+                        mario.lastStompTime = Date.now();
+                        
+                        const comboScore = [100, 200, 400, 800, 1000][Math.min(mario.comboCount - 1, 4)];
+                        gameState.score += comboScore;
+                        console.log('🔊 STOMP');
+                    } else {
+                        handleMarioHit();
+                    }
+                }
+            }
+        }
+        
+        // Update powerups
+        function updatePowerups() {
+            for (let powerup of levelData.powerups) {
+                if (!powerup.active) continue;
+                
+                // Emerging animation
+                if (powerup.emerging) {
+                    powerup.emergeTimer--;
+                    powerup.y -= 1;
+                    if (powerup.emergeTimer <= 0) {
+                        powerup.emerging = false;
+                    }
+                    continue;
+                }
+                
+                // Movement
+                if (powerup.type !== 'fire_flower') {
+                    powerup.x += powerup.vx / 60;
+                    powerup.vy += 1340 / 60 / 60;
+                    powerup.y += powerup.vy;
+                    
+                    // Ground bounce
+                    if (powerup.y >= GROUND_Y - 16) {
+                        powerup.y = GROUND_Y - 16;
+                        if (powerup.type === 'star') {
+                            powerup.vy = -200;
+                        } else {
+                            powerup.vy = 0;
+                        }
+                    }
+                    
+                    // Turn at obstacles
+                    for (let pipe of levelData.pipes) {
+                        if (checkCollisionRect(powerup, pipe)) {
+                            powerup.vx = -powerup.vx;
+                        }
+                    }
+                }
+                
+                // Collision with Mario
+                if (checkCollisionRect(mario, powerup)) {
+                    powerup.active = false;
+                    
+                    if (powerup.type === 'mushroom') {
+                        if (mario.state === 'small') {
+                            mario.state = 'super';
+                            mario.height = 32;
+                            mario.y -= 16;
+                            mario.transformTimer = 30;
+                            mario.invincible = true;
+                            mario.invincibleTimer = 120;
+                        }
+                        gameState.score += 1000;
+                        console.log('🔊 POWER-UP');
+                    } else if (powerup.type === 'fire_flower') {
+                        if (mario.state === 'small') {
+                            mario.state = 'super';
+                            mario.height = 32;
+                            mario.y -= 16;
+                        } else {
+                            mario.state = 'fire';
+                        }
+                        mario.transformTimer = 30;
+                        gameState.score += 1000;
+                        console.log('🔊 POWER-UP');
+                    } else if (powerup.type === 'star') {
+                        mario.starPower = true;
+                        mario.starTimer = 600;
+                        gameState.score += 1000;
+                        console.log('🔊 POWER-UP');
+                    } else if (powerup.type === '1up') {
+                        gameState.lives++;
+                        console.log('🔊 1-UP');
+                    }
+                }
+            }
+        }
+        
+        // Update fireballs
+        function updateFireballs() {
+            for (let fb of levelData.fireballs) {
+                if (!fb.active) continue;
+                
+                fb.x += fb.vx;
+                fb.y += fb.vy;
+                fb.vy += 0.5;
+                
+                // Bounce on ground
+                if (fb.y >= GROUND_Y - 8) {
+                    fb.y = GROUND_Y - 8;
+                    fb.vy = -5;
+                    fb.bounces++;
+                }
+                
+                // Deactivate
+                if (fb.bounces > 3 || fb.x < gameState.cameraX - 50 || fb.x > gameState.cameraX + CANVAS_WIDTH + 50) {
+                    fb.active = false;
+                }
+                
+                // Hit enemies
+                for (let enemy of levelData.enemies) {
+                    if (enemy.alive && checkCollisionRect(fb, enemy)) {
+                        enemy.alive = false;
+                        enemy.squashed = true;
+                        fb.active = false;
+                        gameState.score += 100;
+                        console.log('🔊 STOMP');
+                    }
+                }
+            }
+        }
+        
+
+
+
+
+        // Handle Mario hit
+        function handleMarioHit() {
+            if (mario.invincible || mario.starPower) return;
+            
+            if (mario.state === 'small') {
+                handleMarioDeath();
+            } else {
+                const oldState = mario.state;
+                mario.state = 'small';
+                mario.height = 16;
+                mario.y += 16;
+                mario.invincible = true;
+                mario.invincibleTimer = 120;
+                mario.transformTimer = 30;
+                console.log('🔊 PIPE');
+            }
+        }
+
+        // Handle Mario death
+        function handleMarioDeath() {
+            console.log('🔊 DEATH');
+            gameState.lives--;
+            gameState.current = 'dying';
+            gameState.dyingTimer = 0;
+            mario.velocityY = -300;
+        }
+
+        // Reset Mario
+        function resetMario() {
+            const spawnX = levelData.checkpoint.crossed ? levelData.checkpoint.x : 100;
+            mario.x = spawnX;
+            mario.y = 400;
+            mario.velocityX = 0;
+            mario.velocityY = 0;
+            mario.onGround = true;
+            mario.isJumping = false;
+            mario.facingRight = true;
+            mario.invincible = false;
+            mario.invincibleTimer = 0;
+            mario.starPower = false;
+            mario.transformTimer = 0;
+            gameState.cameraX = Math.max(0, spawnX - 200);
+            initLevel();
+            initEnemies();
+        }
+
+        // Update camera
+        function updateCamera() {
+            const cameraThreshold = CANVAS_WIDTH * 0.4;
+            if (mario.x - gameState.cameraX > cameraThreshold) {
+                gameState.cameraX = mario.x - cameraThreshold;
+            }
+            
+            // Keep camera in bounds
+            if (gameState.cameraX < 0) gameState.cameraX = 0;
+            if (gameState.cameraX > LEVEL_LENGTH - CANVAS_WIDTH) {
+                gameState.cameraX = LEVEL_LENGTH - CANVAS_WIDTH;
+            }
+        }
+
+        // Update timer
+        let timeCounter = 0;
+        function updateTimer() {
+            if (gameState.current !== 'playing') return;
+            
+            timeCounter++;
+            if (timeCounter >= 60) {
+                gameState.time--;
+                timeCounter = 0;
+                
+                if (gameState.time === 100) {
+                    console.log('🔊 HURRY UP! (music speeds up)');
+                }
+                
+                if (gameState.time <= 0) {
+                    handleMarioDeath();
+                }
+            }
+        }
+
+        // Render
+        function render() {
+            // Sky background
+            ctx.fillStyle = '#5C94FC';
+            ctx.fillRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
+            
+            // Update timer
+            updateTimer();
+
+            // Save context
+            ctx.save();
+            ctx.translate(-gameState.cameraX, 0);
+
+            // Parallax background
+            drawParallaxBackground();
+
+            // Draw ground
+            ctx.fillStyle = '#C84C0C';
+            ctx.fillRect(0, GROUND_Y, LEVEL_LENGTH, 80);
+            
+            // Draw ground pattern
+            ctx.fillStyle = '#8B4513';
+            const groundStart = Math.floor(gameState.cameraX / 16) * 16;
+            const groundEnd = groundStart + CANVAS_WIDTH + 32;
+            for (let x = groundStart; x < groundEnd && x < LEVEL_LENGTH; x += 16) {
+                for (let y = GROUND_Y; y < GROUND_Y + 80; y += 16) {
+                    ctx.fillRect(x, y, 14, 14);
+                }
+            }
+            
+            // Draw pits
+            ctx.fillStyle = '#000';
+            for (let pit of levelData.pits) {
+                ctx.fillRect(pit.start, GROUND_Y, pit.end - pit.start, 80);
+            }
+            
+            // Draw lava
+            for (let hazard of levelData.hazards) {
+                if (hazard.type === 'lava') {
+                    const lavaFrame = Math.floor(Date.now() / 200) % 3;
+                    ctx.fillStyle = '#FF4500';
+                    ctx.fillRect(hazard.x, GROUND_Y, hazard.width, 80);
+                    ctx.fillStyle = '#FF6347';
+                    for (let i = 0; i < 5; i++) {
+                        const waveX = hazard.x + (i * hazard.width / 5);
+                        const waveY = GROUND_Y + Math.sin((Date.now() / 200) + i) * 3;
+                        ctx.fillRect(waveX, waveY, hazard.width / 5, 10);
+                    }
+                }
+            }
+
+            // Draw platforms
+            for (let platform of levelData.platforms) {
+                if (!platform.active && platform.type === 'collapsing') continue;
+                
+                let offsetY = 0;
+                if (platform.type === 'collapsing' && platform.shakeTimer > 0) {
+                    offsetY = Math.sin(Date.now() / 50) * 2;
+                }
+                
+                ctx.fillStyle = '#8B4513';
+                ctx.fillRect(platform.x, platform.y + offsetY, platform.width, platform.height);
+                ctx.fillStyle = '#A0522D';
+                ctx.fillRect(platform.x + 2, platform.y + 2 + offsetY, platform.width - 4, platform.height - 4);
+            }
+            
+            // Draw blocks
+            for (let block of levelData.blocks) {
+                if (block.broken) continue;
+                if (block.type === 'hidden' && !block.visible) continue;
+                
+                let bumpOffset = 0;
+                if (block.bumpTimer) {
+                    block.bumpTimer--;
+                    bumpOffset = block.bumpTimer > 5 ? -8 : 0;
+                }
+                
+                if (block.type === 'question' && !block.hit) {
+                    let qFrame = Math.floor(Date.now() / 150) % 4;
+                    const scale = 1 + Math.sin(Date.now() / 300) * 0.05;
+                    ctx.fillStyle = '#F8B800';
+                    ctx.fillRect(block.x, block.y + bumpOffset, 16, 16);
+                    ctx.fillStyle = '#D69400';
+                    ctx.fillRect(block.x + 2, block.y + 2 + bumpOffset, 12, 12);
+                    ctx.fillStyle = '#000';
+                    ctx.font = 'bold 14px monospace';
+                    const qChar = qFrame < 2 ? '?' : '?';
+                    ctx.fillText(qChar, block.x + 4, block.y + 13 + bumpOffset);
+                } else if (block.type === 'stone') {
+                    ctx.fillStyle = '#808080';
+                    ctx.fillRect(block.x, block.y, block.width, block.height);
+                    ctx.fillStyle = '#A0A0A0';
+                    for (let sy = 0; sy < block.height; sy += 16) {
+                        for (let sx = 0; sx < block.width; sx += 16) {
+                            ctx.fillRect(block.x + sx + 2, block.y + sy + 2, 12, 12);
+                        }
+                    }
+                } else {
+                    ctx.fillStyle = '#C84C0C';
+                    ctx.fillRect(block.x, block.y + bumpOffset, 16, 16);
+                    ctx.fillStyle = '#8B4513';
+                    ctx.fillRect(block.x + 1, block.y + 1 + bumpOffset, 6, 6);
+                    ctx.fillRect(block.x + 9, block.y + 1 + bumpOffset, 6, 6);
+                    ctx.fillRect(block.x + 1, block.y + 9 + bumpOffset, 6, 6);
+                    ctx.fillRect(block.x + 9, block.y + 9 + bumpOffset, 6, 6);
+                }
+            }
+
+            // Draw pipes
+            for (let pipe of levelData.pipes) {
+                ctx.fillStyle = '#00C000';
+                ctx.fillRect(pipe.x, pipe.y, pipe.width, pipe.height);
+                ctx.fillRect(pipe.x - 2, pipe.y, pipe.width + 4, 8);
+                
+                ctx.fillStyle = '#008000';
+                ctx.fillRect(pipe.x + pipe.width / 2, pipe.y, 2, pipe.height);
+                
+                if (pipe.entry && mario.onGround && keys.down &&
+                    mario.x + mario.width > pipe.x && mario.x < pipe.x + pipe.width &&
+                    mario.y + mario.height >= pipe.y && mario.y + mario.height <= pipe.y + 20) {
+                    ctx.fillStyle = '#fff';
+                    ctx.font = '12px monospace';
+                    ctx.fillText('\u2193', pipe.x + 10, pipe.y - 5);
+                }
+            }
+
+            // Draw coins
+            for (let coin of levelData.coins) {
+                if (!coin.active) continue;
+                
+                const frame = coin.frame || 0;
+                const coinWidth = [16, 12, 8, 12][frame];
+                const offsetX = (16 - coinWidth) / 2;
+                
+                ctx.fillStyle = '#F8B800';
+                ctx.fillRect(coin.x + offsetX, coin.y, coinWidth, 16);
+                ctx.fillStyle = '#FFD700';
+                ctx.fillRect(coin.x + offsetX + 2, coin.y + 4, coinWidth - 4, 8);
+            }
+            
+            // Draw enemies
+            for (let enemy of levelData.enemies) {
+                if (!enemy.active) continue;
+                
+                if (enemy.squashed) {
+                    ctx.fillStyle = '#8B4513';
+                    ctx.fillRect(enemy.x, enemy.y + 12, 16, 4);
+                    continue;
+                }
+                
+                if (!enemy.alive) continue;
+                
+                let walkFrame = Math.floor(Date.now() / 150) % 2;
+                
+                if (enemy.type === 'goomba') {
+                    ctx.fillStyle = '#8B4513';
+                    ctx.fillRect(enemy.x, enemy.y, 16, 16);
+                    ctx.fillStyle = '#FFF';
+                    ctx.fillRect(enemy.x + 3, enemy.y + 4, 4, 4);
+                    ctx.fillRect(enemy.x + 9, enemy.y + 4, 4, 4);
+                    ctx.fillStyle = '#000';
+                    ctx.fillRect(enemy.x + 4, enemy.y + 5, 2, 2);
+                    ctx.fillRect(enemy.x + 10, enemy.y + 5, 2, 2);
+                } else if (enemy.type.includes('paragoomba')) {
+                    ctx.fillStyle = '#8B4513';
+                    ctx.fillRect(enemy.x, enemy.y, 16, 16);
+                    ctx.fillStyle = '#FFF';
+                    const wingOffset = Math.sin(Date.now() / 100) * 2;
+                    ctx.fillRect(enemy.x - 4, enemy.y + 4 + wingOffset, 6, 4);
+                    ctx.fillRect(enemy.x + 14, enemy.y + 4 + wingOffset, 6, 4);
+                } else if (enemy.type.includes('koopa')) {
+                    if (enemy.isShell) {
+                        ctx.fillStyle = enemy.type.includes('green') ? '#00A800' : '#E40058';
+                        ctx.fillRect(enemy.x, enemy.y, 16, 16);
+                        ctx.fillStyle = '#F8B800';
+                        ctx.fillRect(enemy.x + 4, enemy.y + 4, 8, 8);
+                    } else {
+                        ctx.fillStyle = enemy.type.includes('green') ? '#00A800' : '#E40058';
+                        ctx.fillRect(enemy.x, enemy.y, 16, 20);
+                        ctx.fillStyle = '#F8B800';
+                        ctx.fillRect(enemy.x + 4, enemy.y + 12, 8, 8);
+                        ctx.fillStyle = '#FFD700';
+                        ctx.fillRect(enemy.x + 5, enemy.y + 2, 6, 4);
+                    }
+                } else if (enemy.type === 'piranha') {
+                    if (enemy.state === 'hiding') continue;
+                    ctx.fillStyle = '#00C000';
+                    ctx.fillRect(enemy.x, enemy.y, 16, 24);
+                    ctx.fillStyle = '#E40058';
+                    ctx.beginPath();
+                    ctx.moveTo(enemy.x, enemy.y + 8);
+                    ctx.lineTo(enemy.x + 8, enemy.y);
+                    ctx.lineTo(enemy.x + 16, enemy.y + 8);
+                    ctx.closePath();
+                    ctx.fill();
+                    ctx.fillStyle = '#FFF';
+                    ctx.fillRect(enemy.x + 4, enemy.y + 10, 3, 4);
+                    ctx.fillRect(enemy.x + 9, enemy.y + 10, 3, 4);
+                }
+            }
+            
+            // Draw fire bars
+            for (let hazard of levelData.hazards) {
+                if (hazard.type === 'fire_bar') {
+                    hazard.angle += hazard.speed;
+                    ctx.fillStyle = '#FF6600';
+                    ctx.fillRect(hazard.x - 8, hazard.y - 8, 16, 16);
+                    
+                    for (let i = 0; i < 4; i++) {
+                        const dist = (i + 1) * 15;
+                        const fx = hazard.x + Math.cos(hazard.angle) * dist;
+                        const fy = hazard.y + Math.sin(hazard.angle) * dist;
+                        ctx.fillStyle = i % 2 === 0 ? '#FF6600' : '#FF8800';
+                        ctx.beginPath();
+                        ctx.arc(fx, fy, 6, 0, Math.PI * 2);
+                        ctx.fill();
+                    }
+                }
+            }
+            
+            // Draw fireballs
+            for (let fireball of levelData.fireballs) {
+                if (!fireball.active) continue;
+                const fbFrame = Math.floor(Date.now() / 50) % 4;
+                ctx.fillStyle = '#FF6600';
+                ctx.beginPath();
+                ctx.arc(fireball.x + 4, fireball.y + 4, 4 + Math.sin(fbFrame) * 0.5, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.fillStyle = '#FFFF00';
+                ctx.beginPath();
+                ctx.arc(fireball.x + 4, fireball.y + 4, 2, 0, Math.PI * 2);
+                ctx.fill();
+            }
+
+            // Draw powerups
+            for (let powerup of levelData.powerups) {
+                if (!powerup.active) continue;
+                
+                if (powerup.type === 'mushroom') {
+                    ctx.fillStyle = '#E40058';
+                    ctx.fillRect(powerup.x, powerup.y, 16, 16);
+                    ctx.fillStyle = '#fff';
+                    ctx.fillRect(powerup.x + 3, powerup.y + 3, 4, 4);
+                    ctx.fillRect(powerup.x + 9, powerup.y + 3, 4, 4);
+                    ctx.fillStyle = '#FFBD77';
+                    ctx.fillRect(powerup.x + 6, powerup.y + 12, 4, 4);
+                } else if (powerup.type === 'fire_flower') {
+                    const petalFrame = Math.floor(Date.now() / 100) % 4;
+                    ctx.fillStyle = '#FF8800';
+                    ctx.beginPath();
+                    ctx.arc(powerup.x + 8, powerup.y + 8, 6, 0, Math.PI * 2);
+                    ctx.fill();
+                    ctx.fillStyle = '#FFF';
+                    ctx.fillRect(powerup.x + 6, powerup.y + 2, 4, 4);
+                    ctx.fillRect(powerup.x + 2, powerup.y + 6, 4, 4);
+                    ctx.fillRect(powerup.x + 10, powerup.y + 6, 4, 4);
+                    ctx.fillRect(powerup.x + 6, powerup.y + 10, 4, 4);
+                } else if (powerup.type === 'star') {
+                    const starColors = ['#FFD700', '#FFA500', '#FF69B4', '#00BFFF'];
+                    const colorIdx = Math.floor(Date.now() / 100) % 4;
+                    ctx.fillStyle = starColors[colorIdx];
+                    ctx.beginPath();
+                    for (let i = 0; i < 5; i++) {
+                        const angle = (i * 4 * Math.PI / 5) - Math.PI / 2;
+                        const x = powerup.x + 8 + Math.cos(angle) * 8;
+                        const y = powerup.y + 8 + Math.sin(angle) * 8;
+                        if (i === 0) ctx.moveTo(x, y);
+                        else ctx.lineTo(x, y);
+                    }
+                    ctx.closePath();
+                    ctx.fill();
+                } else if (powerup.type === '1up') {
+                    ctx.fillStyle = '#00C000';
+                    ctx.fillRect(powerup.x, powerup.y, 16, 16);
+                    ctx.fillStyle = '#fff';
+                    ctx.fillRect(powerup.x + 3, powerup.y + 3, 4, 4);
+                    ctx.fillRect(powerup.x + 9, powerup.y + 3, 4, 4);
+                    ctx.fillStyle = '#FFBD77';
+                    ctx.fillRect(powerup.x + 6, powerup.y + 12, 4, 4);
+                }
+            }
+            
+            // Draw particles
+            for (let p of levelData.particles) {
+                if (p.life > 0) {
+                    ctx.fillStyle = '#C84C0C';
+                    ctx.fillRect(p.x, p.y, 4, 4);
+                }
+            }
+
+            // Draw flagpole
+            ctx.fillStyle = '#00C000';
+            ctx.fillRect(levelData.flagpole.x, levelData.flagpole.y, 4, levelData.flagpole.height);
+            
+            const flagY = levelData.flagpole.touched ? 
+                Math.min(levelData.flagpole.y + levelData.flagpole.height - 20, mario.y) : 
+                levelData.flagpole.y + 10;
+            
+            ctx.fillStyle = '#E40058';
+            ctx.fillRect(levelData.flagpole.x + 4, flagY, 20, 16);
+            
+            // Draw castle
+            ctx.fillStyle = '#808080';
+            ctx.fillRect(levelData.castle.x, levelData.castle.y, 80, 144);
+            ctx.fillRect(levelData.castle.x - 8, levelData.castle.y + 20, 8, 40);
+            ctx.fillRect(levelData.castle.x + 80, levelData.castle.y + 20, 8, 40);
+            
+            ctx.fillStyle = '#000';
+            ctx.fillRect(levelData.castle.x + 32, levelData.castle.y + 100, 16, 44);
+            
+            ctx.fillStyle = '#5C94FC';
+            ctx.fillRect(levelData.castle.x + 20, levelData.castle.y + 40, 12, 16);
+            ctx.fillRect(levelData.castle.x + 48, levelData.castle.y + 40, 12, 16);
+
+            // Draw Mario
+            drawMario();
+
+            // Restore context
+            ctx.restore();
+
+            // Draw HUD
+            drawHUD();
+        }
+
+        // Draw parallax background
+        function drawParallaxBackground() {
+            // Clouds (slow parallax)
+            ctx.fillStyle = '#fff';
+            const cloudPositions = [
+                {x: 100, y: 100}, {x: 500, y: 80}, {x: 900, y: 120},
+                {x: 1400, y: 100}, {x: 2000, y: 90}, {x: 2600, y: 110},
+                {x: 3200, y: 100}, {x: 3800, y: 85}, {x: 4400, y: 110}
+            ];
+            
+            for (let cloud of cloudPositions) {
+                const parallaxX = cloud.x - (gameState.cameraX * 0.3);
+                if (parallaxX > -100 && parallaxX < CANVAS_WIDTH + 100) {
+                    ctx.beginPath();
+                    ctx.arc(parallaxX, cloud.y, 20, 0, Math.PI * 2);
+                    ctx.arc(parallaxX + 20, cloud.y, 25, 0, Math.PI * 2);
+                    ctx.arc(parallaxX + 40, cloud.y, 20, 0, Math.PI * 2);
+                    ctx.fill();
+                }
+            }
+            
+            // Hills (medium parallax)
+            ctx.fillStyle = '#00C000';
+            const hillPositions = [200, 800, 1600, 2400, 3200, 4000];
+            for (let hx of hillPositions) {
+                const parallaxX = hx - (gameState.cameraX * 0.6);
+                if (parallaxX > -200 && parallaxX < CANVAS_WIDTH + 200) {
+                    ctx.beginPath();
+                    ctx.arc(parallaxX, GROUND_Y, 80, 0, Math.PI, true);
+                    ctx.fill();
+                }
+            }
+            
+            // Bushes (sync with ground)
+            ctx.fillStyle = '#00A000';
+            const bushPositions = [150, 400, 750, 1100, 1500, 2000, 2500, 3000, 3500, 4000, 4500];
+            for (let bx of bushPositions) {
+                if (bx > gameState.cameraX - 100 && bx < gameState.cameraX + CANVAS_WIDTH + 100) {
+                    ctx.beginPath();
+                    ctx.arc(bx, GROUND_Y - 8, 16, 0, Math.PI * 2);
+                    ctx.arc(bx + 16, GROUND_Y - 12, 20, 0, Math.PI * 2);
+                    ctx.arc(bx + 32, GROUND_Y - 8, 16, 0, Math.PI * 2);
+                    ctx.fill();
+                }
+            }
+        }
+
+        // Draw Mario
+        function drawMario() {
+            if (gameState.current === 'dying') {
+                ctx.save();
+                ctx.translate(mario.x + mario.width / 2, mario.y + mario.height / 2);
+                ctx.rotate((gameState.dyingTimer * Math.PI) / 15);
+                ctx.fillStyle = '#E40058';
+                ctx.fillRect(-8, -mario.height/2, 16, mario.height/2);
+                ctx.fillStyle = '#0000BC';
+                ctx.fillRect(-8, 0, 16, mario.height/2);
+                ctx.restore();
+                return;
+            }
+            
+            // Transformation flashing
+            if (mario.transformTimer > 0 && mario.transformTimer % 4 < 2) {
+                return;
+            }
+            
+            // Invincibility flashing
+            if (mario.invincible && !mario.starPower && Math.floor(Date.now() / 100) % 2 === 0) {
+                return;
+            }
+            
+            // Star power rainbow colors
+            let bodyColor = '#E40058';
+            let overallsColor = '#0000BC';
+            
+            if (mario.state === 'fire') {
+                bodyColor = '#E40058';
+                overallsColor = '#FFF';
+            }
+            
+            if (mario.starPower) {
+                const colors = ['#FF0000', '#00FF00', '#0000FF', '#FFFF00'];
+                const colorIndex = Math.floor(mario.colorCycle / 3) % 4;
+                bodyColor = colors[colorIndex];
+                overallsColor = colors[(colorIndex + 2) % 4];
+            }
+            
+            const isSmall = mario.state === 'small';
+            const h = mario.height;
+            
+            ctx.save();
+            if (!mario.facingRight) {
+                ctx.translate(mario.x + mario.width, mario.y);
+                ctx.scale(-1, 1);
+            } else {
+                ctx.translate(mario.x, mario.y);
+            }
+            
+            // Body
+            ctx.fillStyle = bodyColor;
+            if (isSmall) {
+                ctx.fillRect(0, 0, 16, 16);
+                // Hat
+                ctx.fillRect(2, 0, 12, 4);
+                // Face
+                ctx.fillStyle = '#FFBD77';
+                ctx.fillRect(4, 4, 8, 6);
+                // Overalls
+                ctx.fillStyle = overallsColor;
+                ctx.fillRect(4, 10, 8, 6);
+            } else {
+                // Head
+                ctx.fillRect(2, 0, 12, 8);
+                // Hat
+                ctx.fillRect(0, 0, 16, 4);
+                // Face
+                ctx.fillStyle = '#FFBD77';
+                ctx.fillRect(4, 6, 8, 8);
+                // Body - overalls
+                ctx.fillStyle = overallsColor;
+                ctx.fillRect(2, 14, 12, 10);
+                // Legs
+                ctx.fillStyle = overallsColor;
+                if (mario.crouching) {
+                    ctx.fillRect(4, 24, 4, 6);
+                    ctx.fillRect(8, 24, 4, 6);
+                } else if (!mario.onGround) {
+                    ctx.fillRect(2, 24, 6, 8);
+                    ctx.fillRect(8, 24, 6, 8);
+                } else if (mario.animFrame > 0) {
+                    ctx.fillRect(2, 24, 6, 8);
+                    ctx.fillRect(9, 24, 5, 8);
+                } else {
+                    ctx.fillRect(4, 24, 4, 8);
+                    ctx.fillRect(8, 24, 4, 8);
+                }
+            }
+            
+            // Skidding effect
+            if (mario.skidding) {
+                ctx.fillStyle = '#DDD';
+                ctx.fillRect(-4, h - 2, 6, 2);
+            }
+            
+            ctx.restore();
+            
+            // Debug hitbox
+            if (debugMode) {
+                ctx.strokeStyle = '#FF0000';
+                ctx.lineWidth = 1;
+                ctx.strokeRect(mario.x, mario.y, mario.width, mario.height);
+            }
+        }
+
+        // Draw HUD
+        function drawHUD() {
+            ctx.save();
+            ctx.setTransform(1, 0, 0, 1, 0, 0);
+            
+            // Top HUD bar
+            ctx.fillStyle = '#000';
+            ctx.fillRect(0, 0, CANVAS_WIDTH, 40);
+            
+            ctx.fillStyle = '#fff';
+            ctx.font = 'bold 14px monospace';
+            
+            // Mario label and score
+            ctx.fillText('MARIO', 20, 15);
+            ctx.fillText(gameState.score.toString().padStart(6, '0'), 20, 32);
+            
+            // Coins
+            ctx.fillText('\u25CF\u00D7' + gameState.coins.toString().padStart(2, '0'), 200, 24);
+            
+            // World
+            ctx.fillText('WORLD', 350, 15);
+            ctx.fillText('1-1', 365, 32);
+            
+            // Time
+            ctx.fillText('TIME', 520, 15);
+            const timeColor = gameState.time < 100 ? '#E40058' : '#fff';
+            ctx.fillStyle = timeColor;
+            ctx.fillText(gameState.time.toString().padStart(3, '0'), 525, 32);
+            
+            // Lives
+            ctx.fillStyle = '#fff';
+            ctx.fillText('\u00D7' + gameState.lives, 680, 24);
+            
+            // Controls (bottom)
+            ctx.fillStyle = 'rgba(0, 0, 0, 0.6)';
+            ctx.fillRect(5, CANVAS_HEIGHT - 35, 600, 30);
+            ctx.fillStyle = '#fff';
+            ctx.font = '11px monospace';
+            ctx.fillText('WASD/Arrows: Move | Space: Jump | Shift: Run | F: Fire | P: Pause | R: Restart', 10, CANVAS_HEIGHT - 15);
+            
+            // State display (top right)
+            ctx.fillStyle = 'rgba(0, 0, 0, 0.6)';
+            ctx.fillRect(CANVAS_WIDTH - 155, 45, 150, 45);
+            ctx.fillStyle = '#fff';
+            ctx.font = '11px monospace';
+            ctx.fillText('State: ' + gameState.current.toUpperCase(), CANVAS_WIDTH - 150, 60);
+            ctx.fillText('Power: ' + mario.state.toUpperCase(), CANVAS_WIDTH - 150, 75);
+            ctx.fillText('Star: ' + (mario.starPower ? 'YES' : 'NO'), CANVAS_WIDTH - 150, 90);
+            
+            // Debug mode
+            if (debugMode) {
+                ctx.fillStyle = 'rgba(0, 0, 0, 0.8)';
+                ctx.fillRect(5, 45, 200, 120);
+                ctx.fillStyle = '#0F0';
+                ctx.font = '10px monospace';
+                ctx.fillText('DEBUG MODE', 10, 60);
+                ctx.fillText('X: ' + Math.round(mario.x), 10, 75);
+                ctx.fillText('Y: ' + Math.round(mario.y), 10, 90);
+                ctx.fillText('VelX: ' + Math.round(mario.velocityX), 10, 105);
+                ctx.fillText('VelY: ' + Math.round(mario.velocityY), 10, 120);
+                ctx.fillText('OnGround: ' + mario.onGround, 10, 135);
+                ctx.fillText('Camera: ' + Math.round(gameState.cameraX), 10, 150);
+            }
+            
+            ctx.restore();
+        }
+
+
+    </script>
+</body>
+</html>
